@@ -319,3 +319,85 @@ mod tests {
         assert!(report.raw_signals.ask_depletion_rate.is_none());
     }
 }
+
+impl Pipeline {
+    /// Bridge method: accepts pre-computed orderbook scalars (already in
+    /// float form) and runs the full `SignalEngine` without going through
+    /// the raw WS event path or `TokenBook`.
+    ///
+    /// This is the integration seam for the terminal's `PolymarketFeed`,
+    /// which maintains its own `OrderbookState` and never exposes raw WS
+    /// frames.  The caller computes the gap ratio themselves (or passes 0.0
+    /// when the ask ladder is not available in sorted form).
+    ///
+    /// Returns `None` when the token has not been registered via `watch`.
+    pub fn analyze_from_direct_snapshot(
+        &mut self,
+        token_id:       &str,
+        bid_depth:      f64,
+        ask_depth:      f64,
+        best_bid:       f64,
+        best_ask:       f64,
+        ask_levels:     &[(f64, f64)], // (price, size) sorted best→worst
+        btc:            &BtcState,
+    ) -> Option<ExhaustionReport> {
+        use crate::signals::snapshot::SignalSnapshot;
+
+        let token_side = *self.sides.get(token_id)?;
+        let engine     = self.engines.get_mut(token_id)?;
+
+        let total = bid_depth + ask_depth;
+        let imbalance = if total > 0.0 {
+            (bid_depth - ask_depth) / total
+        } else {
+            0.0
+        };
+
+        let spread = if best_bid > 0.0 && best_ask > 0.0 {
+            (best_ask - best_bid).max(0.0)
+        } else {
+            0.0
+        };
+
+        let mid_prob = match (best_bid > 0.0, best_ask > 0.0) {
+            (true, true)   => (best_bid + best_ask) / 2.0,
+            (true, false)  => best_bid,
+            (false, true)  => best_ask,
+            (false, false) => 0.5,
+        };
+
+        // Top-5 ask depth.
+        let top5_ask_depth: f64 = ask_levels.iter().take(5).map(|(_, s)| s).sum();
+
+        // Gap ratio across adjacent ask price levels.
+        let ask_gap_ratio = if ask_levels.len() < 2 {
+            0.0
+        } else {
+            let gaps = ask_levels
+                .windows(2)
+                .filter(|w| {
+                    // Prices are in [0, 1] probability units; 0.02 ≈ 2 cents.
+                    (w[1].0 - w[0].0).abs() > 0.02
+                })
+                .count();
+            gaps as f64 / (ask_levels.len() - 1) as f64
+        };
+
+        let snapshot = SignalSnapshot {
+            bid_depth,
+            ask_depth,
+            best_bid,
+            best_ask,
+            spread,
+            imbalance,
+            ask_level_count: ask_levels.len(),
+            ask_gap_ratio,
+            token_side,
+            mid_prob,
+            top5_ask_depth,
+            top5_bid_depth: 0.0, // bids not carried in sorted ask vec
+        };
+
+        Some(engine.analyze(&snapshot, btc))
+    }
+}

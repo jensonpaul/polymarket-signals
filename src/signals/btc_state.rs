@@ -80,3 +80,33 @@ impl BtcState {
         }
     }
 }
+
+impl BtcState {
+    /// Constructs a `BtcState` from live terminal feed values.
+    ///
+    /// `strike_price` is set equal to `current_price` when zero (origin-VWAP
+    /// lock not yet fired). This makes `distance_from_strike` zero and
+    /// `recovery_probability` ≈ 0.50 — a conservative neutral during warm-up.
+    ///
+    /// `vol_15s` is approximated as `volatility_30s * 1.15`; a conservative
+    /// short-window premium consistent with typical BTC vol term structure.
+    pub fn from_snapshot(
+        current_price:     f64,
+        strike_price:      f64,
+        volatility_30s:    f64,
+        seconds_remaining: f64,
+    ) -> Self {
+        let effective_strike = if strike_price == 0.0 {
+            current_price
+        } else {
+            strike_price
+        };
+        BtcState {
+            strike_price:      effective_strike,
+            current_price,
+            vol_15s:           volatility_30s * 1.15,
+            vol_30s:           volatility_30s.max(1.0),
+            seconds_remaining,
+        }
+    }
+}
